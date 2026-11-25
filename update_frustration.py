@@ -220,7 +220,7 @@ while True:
     try:
         def frustratometry_logic():
             # Process
-            floats = [float(x) for x in line.split()]
+            floats = [float(x) for x in line.split()] # note that VMD uses single precision for coordinates
             #with open('saved_floats.txt','w') as f:
             #    for float_ in floats:
             #        f.write(f'{float_}\n')
