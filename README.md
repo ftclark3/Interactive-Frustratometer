@@ -2,19 +2,24 @@
 Interfaces between the Python Frustratometer and molecular visualization tools. At the moment, this includes only VMD, but I hope to add others in the future.
 
 ## VMD
-VMD TCL scripts can pass coordinates to Python through a pipe and receive the results of the frustration calculation as a formatted block of text. This allows the frustratogram to be visualized in the same way as any precomputed result, but without the latency of loading the data from disk or the need to pick the conformers of interest in advance and run them through the python frustratometer outside of the VMD session.
+`interactive_frustratometry.py` combines the frustration calculation and VMD
+event handling in one script. With VMD 2.0.1's embedded Python API, it uses VMD callbacks
+to follow the top molecule and update the frustratogram when its coordinates
+change. No Tcl script or Python subprocess/pipe is required.
 
-The `interactive_frustratometry.tcl` script and the `update_frustration.py` script should be in the working directory along with the protein whose structure and frustratogram is to be visualized.
+Use a VMD 2.0.1 build with embedded Python support and the Python packages
+required by the Frustratometer (`numpy`, `numba`, `MDAnalysis`, and `frustratometer`)
+available to that interpreter. Load the structure and trajectory in VMD, then
+run the script in VMD's Python console:
 
-The TCL script `interactive_frustratometry.tcl` can be launched immediately after VMD startup using the `-e` command line switch, or sourced in the `tk console` after loading a molecule. A frustratogram is displayed only for the "top" molecule. If the "top" molecule is changed, the old frustratogram will be deleted from the screen and a new frustratogram will be drawn for the new "top" molecule. 
+```python
+exec(open("interactive_frustratometry.py").read())
+```
 
-Starting the TCL script or changing the "top" molecule can take ~10 s because the TCL script must start up a python script, which must import the `Frustratometer` and initialize a few objects. However, switching through multiple conformers within the "top" entry (e.g., different structures of an NMR ensemble represented in a single PDB file or snapshots of a molecular dynamics trajectory) is very fast. For a small-to-medium-sized protein (I have tested up to ~600 residues), changes in the frustratogram as a function of a conformational transition are rendered with the same smoothness and clarity as the protein structure itself, with no noticeable latency.
-
-While it is not necessary, the user may modify `update_frustration.py` to control how frustration is calculated or which draw commands will be sent back to VMD.
-
-### Usage Examples
-- `vmd traj.pdb -e interactive_frustratometry.tcl`, where `interactive_frustratometry.tcl` and `update_frustration.py` are in the working directory alongside `traj.pdb`
-- `vmd top.pdb traj.dcd -e interactive_frustratometry.tcl`, where `interactive_frustratometry.tcl` and `update_frustration.py` are in the working directory alongside `top.pdb` and `traj.dcd`
+Only the top molecule is visualized. Changing the top molecule initializes a
+new calculation; switching conformers updates the lines in response to VMD's
+frame and display callbacks. The calculation settings and contact thresholds
+can be adjusted in `interactive_frustratometry.py`.
 
 ## AI Use Disclosure
 These scripts are under active development, though I hope to finalize them soon. The development of these scripts has been aided by a large language model (LLM). I am thoroughly reviewing, documenting, and testing all code, including the portions written by me and the portions written by the LLM.
