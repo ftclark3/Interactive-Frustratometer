@@ -130,10 +130,14 @@ class InteractiveFrustratometer:
         self.physics_mask = None
         self.visual_mask = None
         self.visual_residue_keys = []
+        self.visual_atom_indices = None
+        self.visual_index_by_residue = {}
+        self.visual_coordinates = None
         self.line_ids = []
         self.last_physics = None
         self.last_visual = None
         self.contact_records = []
+        self.draw_records = []
         self.in_callback = False
         self.failed_molid = None
 
@@ -166,9 +170,13 @@ class InteractiveFrustratometer:
         self.physics_mask = None
         self.visual_mask = None
         self.visual_residue_keys = []
+        self.visual_atom_indices = None
+        self.visual_index_by_residue = {}
+        self.visual_coordinates = None
         self.last_physics = None
         self.last_visual = None
         self.contact_records = []
+        self.draw_records = []
 
         atom_count = molecule.numatoms(molid)
         self.physics_mask = np.asarray(
@@ -194,10 +202,18 @@ class InteractiveFrustratometer:
         self.visual_residue_keys = [
             (str(chain).strip(), int(resid)) for chain, resid in zip(chains, resids)
         ]
-        if len(self.visual_residue_keys) != int(np.count_nonzero(self.visual_mask)):
+        self.visual_atom_indices = np.flatnonzero(self.visual_mask)
+        if len(self.visual_residue_keys) != len(self.visual_atom_indices):
             raise RuntimeError(
                 "VMD CA selection metadata does not match its coordinate mask."
             )
+        self.visual_index_by_residue = {
+            residue_key: index
+            for index, residue_key in enumerate(self.visual_residue_keys)
+        }
+        self.visual_coordinates = np.empty(
+            (len(self.visual_atom_indices), 3), dtype=np.float32
+        )
 
         filenames = molecule.get_filenames(molid)
         if not filenames:
@@ -241,13 +257,13 @@ class InteractiveFrustratometer:
         return coordinates[self.physics_mask]
 
     def _read_visual_coordinates(self, coordinates):
-        return {
-            residue_key: tuple(float(value) for value in coordinate)
-            for residue_key, coordinate in zip(
-                self.visual_residue_keys,
-                coordinates[self.visual_mask],
-            )
-        }
+        np.take(
+            coordinates,
+            self.visual_atom_indices,
+            axis=0,
+            out=self.visual_coordinates,
+        )
+        return self.visual_coordinates
 
     def _calculate(self, coordinates):
         calculator = self.calculator
@@ -290,13 +306,20 @@ class InteractiveFrustratometer:
             self.chain_breaks,
         )
 
-    def _draw(self, visual_coordinates):
-        self._clear_graphics()
+    def _resolve_contact_records(self):
+        draw_records = []
         for resid1, resid2, chain1, chain2, style, descriptor in self.contact_records:
-            start = visual_coordinates.get((str(chain1).strip(), int(resid1)))
-            end = visual_coordinates.get((str(chain2).strip(), int(resid2)))
-            if start is None or end is None:
-                continue
+            index1 = self.visual_index_by_residue.get((str(chain1).strip(), int(resid1)))
+            index2 = self.visual_index_by_residue.get((str(chain2).strip(), int(resid2)))
+            if index1 is not None and index2 is not None:
+                draw_records.append((index1, index2, style, descriptor))
+        return draw_records
+
+    def _draw(self):
+        self._clear_graphics()
+        for index1, index2, style, descriptor in self.draw_records:
+            start = tuple(float(value) for value in self.visual_coordinates[index1])
+            end = tuple(float(value) for value in self.visual_coordinates[index2])
             graphics.color(self.molid, "green" if descriptor == "minimally" else "red")
             graphic_id = graphics.line(
                 self.molid,
@@ -325,6 +348,10 @@ class InteractiveFrustratometer:
                     self.physics_mask = None
                     self.visual_mask = None
                     self.visual_residue_keys = []
+                    self.visual_atom_indices = None
+                    self.visual_index_by_residue = {}
+                    self.visual_coordinates = None
+                    self.draw_records = []
                 self.failed_molid = None
                 return
             if top_molid == self.failed_molid:
@@ -336,16 +363,21 @@ class InteractiveFrustratometer:
             coordinates = vmdnumpy.timestep(self.molid)
             physics = self._read_coordinates(coordinates)
             visual = self._read_visual_coordinates(coordinates)
-            physics_signature = physics.tobytes()
-            visual_signature = tuple(sorted(visual.items()))
 
-            if physics_signature != self.last_physics:
+            physics_changed = self.last_physics is None or not np.array_equal(
+                physics, self.last_physics
+            )
+            visual_changed = self.last_visual is None or not np.array_equal(
+                visual, self.last_visual
+            )
+
+            if physics_changed:
                 self.contact_records = self._calculate(physics)
-                self.last_physics = physics_signature
-                self.last_visual = None
-            if visual_signature != self.last_visual:
-                self._draw(visual)
-                self.last_visual = visual_signature
+                self.draw_records = self._resolve_contact_records()
+                self.last_physics = physics.copy()
+            if physics_changed or visual_changed:
+                self._draw()
+                self.last_visual = visual.copy()
         except Exception:
             traceback.print_exc()
             self.failed_molid = top_molid
