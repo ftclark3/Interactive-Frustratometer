@@ -18,8 +18,10 @@ exec(open("interactive_frustratometry.py").read())
 
 Only the top molecule is visualized. Changing the top molecule initializes a
 new calculation; switching conformers updates the lines in response to VMD's
-frame and display callbacks. The calculation settings and contact thresholds
-can be adjusted in `interactive_frustratometry.py`.
+frame and display callbacks. Coordinate reads use VMD's `vmdnumpy` module, so
+the VMD build must include NumPy support. Its timestep array is a view into
+VMD-owned coordinates; the script only reads from it. The calculation settings
+and contact thresholds can be adjusted in `interactive_frustratometry.py`.
 
 ## AI Use Disclosure
 These scripts are under active development, though I hope to finalize them soon. The development of these scripts has been aided by a large language model (LLM). I am thoroughly reviewing, documenting, and testing all code, including the portions written by me and the portions written by the LLM.

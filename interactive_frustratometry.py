@@ -6,7 +6,7 @@ import numpy as np
 import numba
 import MDAnalysis as mda
 from frustratometer import AWSEM, SparseMatrix, Structure
-from vmd import atomsel, graphics, molecule, vmdcallbacks
+from vmd import atomsel, graphics, molecule, vmdcallbacks, vmdnumpy
 
 
 def validate_structure(pdb_filename):
@@ -127,6 +127,9 @@ class InteractiveFrustratometer:
         self.chains = []
         self.resids = []
         self.chain_breaks = []
+        self.physics_mask = None
+        self.visual_mask = None
+        self.visual_residue_keys = []
         self.line_ids = []
         self.last_physics = None
         self.last_visual = None
@@ -160,9 +163,41 @@ class InteractiveFrustratometer:
         self.chains = []
         self.resids = []
         self.chain_breaks = []
+        self.physics_mask = None
+        self.visual_mask = None
+        self.visual_residue_keys = []
         self.last_physics = None
         self.last_visual = None
         self.contact_records = []
+
+        atom_count = molecule.numatoms(molid)
+        self.physics_mask = np.asarray(
+            vmdnumpy.atomselect(
+                "name CB or (resname GLY IGL and name CA)", molid=molid
+            ),
+            dtype=bool,
+        )
+        self.visual_mask = np.asarray(
+            vmdnumpy.atomselect("name CA", molid=molid), dtype=bool
+        )
+        if self.physics_mask.shape != (atom_count,) or self.visual_mask.shape != (
+            atom_count,
+        ):
+            raise RuntimeError("VMD atom-selection masks do not match molecule topology.")
+
+        visual_selection = atomsel.atomsel("name CA", molid=molid)
+        try:
+            chains = visual_selection.get("chain")
+            resids = visual_selection.get("resid")
+        finally:
+            visual_selection.delete()
+        self.visual_residue_keys = [
+            (str(chain).strip(), int(resid)) for chain, resid in zip(chains, resids)
+        ]
+        if len(self.visual_residue_keys) != int(np.count_nonzero(self.visual_mask)):
+            raise RuntimeError(
+                "VMD CA selection metadata does not match its coordinate mask."
+            )
 
         filenames = molecule.get_filenames(molid)
         if not filenames:
@@ -176,15 +211,7 @@ class InteractiveFrustratometer:
             sequence = structure.sequence
         except Exception as error:
             sequence = _prompt_for_sequence(error)
-            selection = atomsel.atomsel(
-                "name CB or (resname GLY IGL and name CA)", molid=molid
-            )
-            try:
-                coords = np.column_stack(
-                    (selection.get("x"), selection.get("y"), selection.get("z"))
-                )
-            finally:
-                selection.delete()
+            coords = self._read_coordinates()
             rows, cols, data = get_sparse_contacts(coords, cutoff=40.0)
             distances = SparseMatrix(rows, cols, data=data, shape=len(coords))
 
@@ -206,31 +233,19 @@ class InteractiveFrustratometer:
         )
         print("Frustratometer initialized for molecule {}.".format(molid))
 
-    def _read_coordinates(self, expression):
-        selection = atomsel.atomsel(expression, molid=self.molid)
-        try:
-            values = {
-                attribute: selection.get(attribute)
-                for attribute in ("x", "y", "z")
-            }
-            return np.column_stack((values["x"], values["y"], values["z"]))
-        finally:
-            selection.delete()
+    def _read_coordinates(self, coordinates=None):
+        if coordinates is None:
+            coordinates = vmdnumpy.timestep(self.molid)
+        if coordinates.shape != (len(self.physics_mask), 3):
+            raise RuntimeError("VMD coordinate array does not match cached topology.")
+        return coordinates[self.physics_mask]
 
-    def _read_visual_coordinates(self):
-        selection = atomsel.atomsel("name CA", molid=self.molid)
-        try:
-            values = {
-                attribute: selection.get(attribute)
-                for attribute in ("x", "y", "z", "chain", "resid")
-            }
-        finally:
-            selection.delete()
+    def _read_visual_coordinates(self, coordinates):
         return {
-            (str(chain).strip(), int(resid)): (float(x), float(y), float(z))
-            for x, y, z, chain, resid in zip(
-                values["x"], values["y"], values["z"],
-                values["chain"], values["resid"]
+            residue_key: tuple(float(value) for value in coordinate)
+            for residue_key, coordinate in zip(
+                self.visual_residue_keys,
+                coordinates[self.visual_mask],
             )
         }
 
@@ -307,6 +322,9 @@ class InteractiveFrustratometer:
                     self.last_physics = None
                     self.last_visual = None
                     self.contact_records = []
+                    self.physics_mask = None
+                    self.visual_mask = None
+                    self.visual_residue_keys = []
                 self.failed_molid = None
                 return
             if top_molid == self.failed_molid:
@@ -315,10 +333,9 @@ class InteractiveFrustratometer:
                 self.failed_molid = None
                 self._set_active_molecule(top_molid)
 
-            physics = self._read_coordinates(
-                "name CB or (resname GLY IGL and name CA)"
-            )
-            visual = self._read_visual_coordinates()
+            coordinates = vmdnumpy.timestep(self.molid)
+            physics = self._read_coordinates(coordinates)
+            visual = self._read_visual_coordinates(coordinates)
             physics_signature = physics.tobytes()
             visual_signature = tuple(sorted(visual.items()))
 
